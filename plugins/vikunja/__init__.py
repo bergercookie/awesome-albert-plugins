@@ -205,8 +205,14 @@ class VikunjaClient:
             except Exception:
                 pass
             if e.code == 401:
+                hint = "Check it in the plugin settings."
+                if path.startswith("/labels") or "/labels" in path:
+                    hint = (
+                        "Check that the token has read/write access to tasks, projects, "
+                        "and labels in Vikunja Settings → API Tokens."
+                    )
                 raise VikunjaError(
-                    "Vikunja rejected the API token (401). Check it in the plugin settings."
+                    f"Vikunja rejected the API token (401). {hint}"
                 ) from e
             raise VikunjaError(f"Vikunja API error {e.code}: {detail or e.reason}") from e
         except urllib.error.URLError as e:
@@ -1178,12 +1184,19 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                         else None
                     ),
                 )
-                for label_id in self._resolve_labels(parsed.labels):
-                    self.client.add_label_to_task(task["id"], label_id)
+                label_errors = []
+                for label_name in parsed.labels:
+                    try:
+                        for label_id in self._resolve_labels([label_name]):
+                            self.client.add_label_to_task(task["id"], label_id)
+                    except VikunjaError as e:
+                        error(str(e))
+                        label_errors.append(f"{label_name}: {e}")
                 self._cache.clear()
-                Notification(
-                    title="Vikunja", text=f'Created "{parsed.title}" in {project_name}'
-                ).send()
+                text = f'Created "{parsed.title}" in {project_name}'
+                if label_errors:
+                    text += f' (label issue: {"; ".join(label_errors)})'
+                Notification(title="Vikunja", text=text).send()
             except VikunjaError as e:
                 error(str(e))
                 Notification(title="Vikunja — error", text=str(e)).send()
