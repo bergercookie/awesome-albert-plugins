@@ -22,6 +22,8 @@ Query, filter, complete and quickly add [Vikunja](https://vikunja.io) tasks from
      instance URL; the plugin appends `/api/v1` itself).
    - **API token** — create one in Vikunja under **Settings → API Tokens**.
      Grant it read/write on tasks, projects and labels.
+   - **API token command** — a command that prints the token on stdout, if you
+     don't want to store it in Albert's config (see below).
    - **Default project** — which project new tasks go into when you don't
      specify one with `+project`.
    - **Default reminder offset before the due date** — used when you type
@@ -31,6 +33,24 @@ Query, filter, complete and quickly add [Vikunja](https://vikunja.io) tasks from
 
 No `metadata.json` is needed — plugin metadata lives in the `md_*` variables
 at the top of `__init__.py`.
+
+### Keeping the API token off the disk
+
+A token typed into **API token** is stored by Albert in plaintext. To avoid that,
+leave it empty and put a command in **API token command** instead:
+
+```
+pass show vikunja
+# or
+rbw get vikunja
+```
+
+The command is run through the shell when the token is first needed, and whatever
+it prints on stdout is used as the token. The command **wins over** the **API
+token** field, so the two can both be set and the plaintext one is simply ignored.
+The token it prints is held in memory only and is never written back to the
+config; it is fetched once per session (a failure is not remembered, so unlocking
+your password manager and trying again just works).
 
 ## Usage
 

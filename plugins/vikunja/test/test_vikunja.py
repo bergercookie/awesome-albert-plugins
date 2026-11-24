@@ -5,11 +5,30 @@ yields, and especially that a search with no results falls back to creating a
 task instead of opening Vikunja.
 """
 
+import subprocess
 from datetime import datetime, timedelta, timezone
+
+import albert
+import pytest
 
 from conftest import load_plugin
 
 vikunja = load_plugin("vikunja")
+
+
+@pytest.fixture(autouse=True)
+def clean_config():
+    config = dict(albert.PluginInstance._CONFIG)
+    albert.PluginInstance._CONFIG.clear()
+    yield
+    albert.PluginInstance._CONFIG.clear()
+    albert.PluginInstance._CONFIG.update(config)
+
+
+def _completed(stdout="", returncode=0, stderr=""):
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
 
 
 class _Ctx:
@@ -24,7 +43,7 @@ class _Task:
 def _plugin(monkeypatch, results):
     plugin = vikunja.Plugin()
     plugin._base_url = "https://vikunja.example.com"
-    plugin._api_token = "token"
+    plugin._token = "token"
     plugin._default_project = "Inbox"
     monkeypatch.setattr(plugin, "_project_map", dict)
     monkeypatch.setattr(
@@ -85,7 +104,7 @@ class _SearchClient:
 def _search_plugin(monkeypatch, client):
     plugin = vikunja.Plugin()
     plugin._base_url = "https://vikunja.example.com"
-    plugin._api_token = "token"
+    plugin._token = "token"
     monkeypatch.setattr(plugin, "_project_map", dict)
     monkeypatch.setattr(vikunja.Plugin, "client", property(lambda self: client))
     return plugin
@@ -272,7 +291,7 @@ def test_invalid_default_reminder_offset_falls_back_to_30m():
 def test_create_action_sends_the_configured_default_reminder(monkeypatch):
     plugin = vikunja.Plugin()
     plugin._base_url = "https://vikunja.example.com"
-    plugin._api_token = "token"
+    plugin._token = "token"
     plugin._default_project = "Inbox"
     plugin._default_reminder_offset = "45m"
     created = {}
@@ -301,3 +320,220 @@ def test_create_action_sends_the_configured_default_reminder(monkeypatch):
     assert reminder["reminder"]
     assert reminder["relative_period"] == -45 * 60
     assert reminder["relative_to"] == "due_date"
+
+
+# -- the API token command --------------------------------------------------------------------
+
+
+def _token_plugin(token="", command=""):
+    plugin = vikunja.Plugin()
+    plugin._base_url = "https://vikunja.example.com"
+    plugin._token = token
+    plugin._token_command = command
+    return plugin
+
+
+def test_resolve_api_token_prefers_the_plaintext_token():
+    assert vikunja.resolve_api_token("  plain  ", "") == "plain"
+    assert vikunja.resolve_api_token("  plain  ", "   ") == "plain"
+
+
+def test_resolve_api_token_runs_the_command(monkeypatch):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        seen["kwargs"] = kwargs
+        return _completed(stdout="  tk_123\n")
+
+    monkeypatch.setattr(vikunja.subprocess, "run", fake_run)
+
+    assert vikunja.resolve_api_token("ignored", "pass show vikunja") == "tk_123"
+    assert seen["command"] == "pass show vikunja"
+    assert seen["kwargs"]["shell"] is True
+    assert seen["kwargs"]["capture_output"] is True
+    assert seen["kwargs"]["text"] is True
+    assert seen["kwargs"]["timeout"] == vikunja.KEY_COMMAND_TIMEOUT
+
+
+def test_resolve_api_token_command_wins_over_the_plaintext_token(monkeypatch):
+    monkeypatch.setattr(
+        vikunja.subprocess,
+        "run",
+        lambda command, **kwargs: _completed(stdout="from-command"),
+    )
+    assert vikunja.resolve_api_token("plaintext", "echo x") == "from-command"
+
+
+def test_resolve_api_token_reports_a_failed_command(monkeypatch):
+    monkeypatch.setattr(
+        vikunja.subprocess,
+        "run",
+        lambda command, **kwargs: _completed(returncode=1, stderr="keyring is locked\n"),
+    )
+    with pytest.raises(vikunja.VikunjaError, match=r"failed.*keyring is locked"):
+        vikunja.resolve_api_token("", "rbw get vikunja")
+
+
+def test_resolve_api_token_reports_a_command_that_hangs(monkeypatch):
+    def fake_run(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, vikunja.KEY_COMMAND_TIMEOUT)
+
+    monkeypatch.setattr(vikunja.subprocess, "run", fake_run)
+    with pytest.raises(vikunja.VikunjaError, match="took longer"):
+        vikunja.resolve_api_token("", "sleep 100")
+
+
+def test_resolve_api_token_refuses_empty_output(monkeypatch):
+    monkeypatch.setattr(
+        vikunja.subprocess,
+        "run",
+        lambda command, **kwargs: _completed(stdout="  \n"),
+    )
+    with pytest.raises(vikunja.VikunjaError, match="printed nothing"):
+        vikunja.resolve_api_token("", "true")
+
+
+def test_resolve_api_token_reports_a_command_that_will_not_start(monkeypatch):
+    def fake_run(command, **kwargs):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(vikunja.subprocess, "run", fake_run)
+    with pytest.raises(vikunja.VikunjaError, match="Could not run"):
+        vikunja.resolve_api_token("", "some-missing-binary")
+
+
+def test_the_plaintext_token_is_used_when_no_command_is_set():
+    assert _token_plugin(token="plain")._api_token() == "plain"
+
+
+def test_the_command_token_wins_over_the_plaintext_token(monkeypatch):
+    monkeypatch.setattr(
+        vikunja,
+        "resolve_api_token",
+        lambda token, command: "from-command",
+    )
+    assert _token_plugin(token="plain", command="pass show vikunja")._api_token() == (
+        "from-command"
+    )
+
+
+def test_the_command_runs_once_and_the_token_is_cached(monkeypatch):
+    calls = []
+
+    def fake_resolve(token, command):
+        calls.append((token, command))
+        return "from-command"
+
+    monkeypatch.setattr(vikunja, "resolve_api_token", fake_resolve)
+    plugin = _token_plugin(command="pass show vikunja")
+
+    assert plugin._api_token() == "from-command"
+    assert plugin._api_token() == "from-command"
+    assert calls == [("", "pass show vikunja")]
+
+
+def test_a_failed_command_is_not_cached(monkeypatch):
+    calls = []
+
+    def fake_resolve(token, command):
+        calls.append(command)
+        if len(calls) == 1:
+            raise vikunja.VikunjaError("keyring is locked")
+        return "now-unlocked"
+
+    monkeypatch.setattr(vikunja, "resolve_api_token", fake_resolve)
+    plugin = _token_plugin(command="rbw get vikunja")
+
+    with pytest.raises(vikunja.VikunjaError, match="locked"):
+        plugin._api_token()
+    assert plugin._api_token() == "now-unlocked"
+    assert len(calls) == 2
+
+
+def test_the_command_token_is_never_written_to_the_config(monkeypatch):
+    monkeypatch.setattr(vikunja, "resolve_api_token", lambda token, command: "super-secret")
+
+    assert _token_plugin(command="pass show vikunja")._api_token() == "super-secret"
+    assert albert.PluginInstance._CONFIG == {}
+
+
+def test_a_command_satisfies_the_setup_check(monkeypatch):
+    monkeypatch.setattr(vikunja, "resolve_api_token", lambda token, command: "from-command")
+    plugin = _token_plugin(command="pass show vikunja")
+    monkeypatch.setattr(plugin, "_project_map", dict)
+    monkeypatch.setattr(plugin, "_fetch_search", lambda query, project_map, **kwargs: [])
+
+    [items] = plugin.items(_Ctx("buy milk"))
+
+    assert items[0].text == "buy milk"
+
+
+def test_a_failing_command_is_reported_as_an_error_item(monkeypatch):
+    def fail(token, command):
+        raise vikunja.VikunjaError('"pass show vikunja" failed to print the API token')
+
+    monkeypatch.setattr(vikunja, "resolve_api_token", fail)
+    plugin = _token_plugin(command="pass show vikunja")
+    messages = []
+    monkeypatch.setattr(plugin, "_error_item", lambda message: messages.append(message))
+
+    list(plugin.items(_Ctx("")))
+
+    assert messages == ['"pass show vikunja" failed to print the API token']
+
+
+def test_the_client_uses_the_command_token(monkeypatch):
+    monkeypatch.setattr(vikunja, "resolve_api_token", lambda token, command: "from-command")
+
+    plugin = _token_plugin(token="plain", command="pass show vikunja")
+
+    assert plugin.client.token == "from-command"
+
+
+def test_init_reads_and_strips_the_token_command():
+    config = albert.PluginInstance._CONFIG
+    config[("python.mock", vikunja.CONFIG_API_TOKEN)] = "  tok  "
+    config[("python.mock", vikunja.CONFIG_API_TOKEN_COMMAND)] = "  cmd  "
+
+    plugin = vikunja.Plugin()
+
+    assert plugin.api_token == "tok"
+    assert plugin.api_token_command == "cmd"
+    assert plugin._resolved_token is None
+
+
+def test_setting_the_token_command_writes_it_and_forgets_the_resolved_token():
+    plugin = _token_plugin(command="a")
+    plugin._resolved_token = "old"
+
+    plugin.api_token_command = "  pass show b  "
+
+    assert plugin.api_token_command == "pass show b"
+    stored = albert.PluginInstance._CONFIG[("python.mock", vikunja.CONFIG_API_TOKEN_COMMAND)]
+    assert stored == "pass show b"
+    assert plugin._resolved_token is None
+
+
+def test_setting_the_plaintext_token_forgets_the_resolved_token():
+    plugin = _token_plugin(command="pass show vikunja")
+    plugin._resolved_token = "old"
+
+    plugin.api_token = "  new-token  "
+
+    assert plugin.api_token == "new-token"
+    assert plugin._resolved_token is None
+
+
+def test_the_config_widget_exposes_the_token_command():
+    widget = vikunja.Plugin.configWidget(_token_plugin())
+    fields = [entry for entry in widget if entry.get("property")]
+
+    assert [field["property"] for field in fields] == [
+        "base_url",
+        "api_token",
+        "api_token_command",
+        "default_project",
+        "default_reminder_offset",
+        "verify_ssl",
+    ]

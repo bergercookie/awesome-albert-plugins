@@ -7,6 +7,7 @@ straight from Albert, using Vikunja's REST API (/api/v1).
 import json
 import re
 import ssl
+import subprocess
 import sys
 import time
 import unicodedata
@@ -43,6 +44,7 @@ DEFAULT_TRIGGER = "v "
 
 CONFIG_BASE_URL = "base_url"
 CONFIG_API_TOKEN = "api_token"
+CONFIG_API_TOKEN_COMMAND = "api_token_command"
 CONFIG_DEFAULT_PROJECT = "default_project"
 CONFIG_DEFAULT_REMINDER_OFFSET = "default_reminder_offset"
 CONFIG_VERIFY_SSL = "verify_ssl"
@@ -52,6 +54,7 @@ DEFAULT_REMINDER_OFFSET_SECONDS = 30 * 60
 REMINDME_KEYWORD = "remindme"
 
 CACHE_TTL_SECONDS = 2.0
+KEY_COMMAND_TIMEOUT = 30
 
 PRIORITY_NAMES = {
     1: "Low priority",
@@ -86,6 +89,54 @@ def error(*args, **kwargs):
 
 class VikunjaError(Exception):
     """Raised for any problem talking to the Vikunja API."""
+
+
+def resolve_api_token(token: str, command: str) -> str:
+    """The API token to send, from the plaintext *token* or from *command*.
+
+    A *command* wins over the plaintext token, so the latter can be left out of
+    Albert's config entirely. The command is run through the shell and is
+    expected to print the token on stdout, e.g. ``pass show vikunja`` or
+    ``rbw get vikunja``; everything around it is ignored. Whatever it prints is
+    held in memory only - it is never written back to the config.
+
+    >>> resolve_api_token("  plain  ", "")
+    'plain'
+    >>> resolve_api_token("  plain  ", "   ")
+    'plain'
+
+    .. raises:: VikunjaError
+    """
+    command = (command or "").strip()
+    if not command:
+        return (token or "").strip()
+
+    try:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=KEY_COMMAND_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise VikunjaError(
+            f'"{command}" took longer than {KEY_COMMAND_TIMEOUT}s to print the API token.'
+        ) from e
+    except OSError as e:
+        raise VikunjaError(f'Could not run "{command}": {e}') from e
+
+    if proc.returncode != 0:
+        detail = " ".join((proc.stderr or "").split())
+        message = f'"{command}" failed to print the API token'
+        raise VikunjaError(f"{message}: {detail}" if detail else f"{message}.")
+
+    resolved = (proc.stdout or "").strip()
+    if not resolved:
+        raise VikunjaError(
+            f'"{command}" printed nothing; it must print the API token on stdout.'
+        )
+    return resolved
 
 
 class VikunjaClient:
@@ -653,7 +704,10 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         GeneratorQueryHandler.__init__(self)
 
         self._base_url = self.readConfig(CONFIG_BASE_URL, str) or ""
-        self._api_token = self.readConfig(CONFIG_API_TOKEN, str) or ""
+        self._token: str = str(self.readConfig(CONFIG_API_TOKEN, str) or "").strip()
+        self._token_command: str = str(
+            self.readConfig(CONFIG_API_TOKEN_COMMAND, str) or ""
+        ).strip()
         self._default_project = self.readConfig(CONFIG_DEFAULT_PROJECT, str) or ""
         self._default_reminder_offset = (
             self.readConfig(CONFIG_DEFAULT_REMINDER_OFFSET, str)
@@ -663,6 +717,9 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         self._verify_ssl = True if verify is None else verify
 
         self._cache = {}  # key -> (timestamp, value)
+        # The token a command printed, once it has been fetched. In memory only,
+        # so a token sourced from a command never touches the config on disk.
+        self._resolved_token: Optional[str] = None
 
     def defaultTrigger(self):
         return DEFAULT_TRIGGER
@@ -683,12 +740,23 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
 
     @property
     def api_token(self):
-        return self._api_token
+        return self._token
 
     @api_token.setter
     def api_token(self, value):
-        self._api_token = (value or "").strip()
-        self.writeConfig(CONFIG_API_TOKEN, self._api_token)
+        self._token = (value or "").strip()
+        self.writeConfig(CONFIG_API_TOKEN, self._token)
+        self._resolved_token = None
+
+    @property
+    def api_token_command(self) -> str:
+        return self._token_command
+
+    @api_token_command.setter
+    def api_token_command(self, value: str):
+        self._token_command = (value or "").strip()
+        self.writeConfig(CONFIG_API_TOKEN_COMMAND, self._token_command)
+        self._resolved_token = None
 
     @property
     def default_project(self):
@@ -729,9 +797,9 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             {
                 "type": "label",
                 "text": "Create a personal API token in Vikunja under Settings → API Tokens "
-                        "(it needs read/write access to tasks, projects and labels), "
-                        "then fill it "
-                        "in below together with your Vikunja instance's base URL.",
+                        "(it needs read/write access to tasks, projects and labels). "
+                        "Enter it below, or supply it with a command, along with your "
+                        "Vikunja instance's base URL.",
             },
             {
                 "type": "lineedit",
@@ -745,6 +813,22 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                 "label": "API token",
                 # QLineEdit::Password
                 "widget_properties": {"echoMode": 2, "placeholderText": "tk_..."},
+            },
+            {
+                "type": "label",
+                "text": (
+                    "A token typed above is kept by Albert in plaintext. To keep it off the "
+                    "disk entirely, leave that field empty and put a command here instead: "
+                    "it is run through the shell and must print the token on stdout, e.g. "
+                    "'pass show vikunja'. The command wins over the field above, and the "
+                    "token it prints is held in memory only."
+                ),
+            },
+            {
+                "type": "lineedit",
+                "property": "api_token_command",
+                "label": "API token command",
+                "widget_properties": {"placeholderText": "pass show vikunja"},
             },
             {
                 "type": "lineedit",
@@ -769,9 +853,24 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
 
     # -- plumbing -----------------------------------------------------------
 
+    def _api_token(self) -> str:
+        """The token to send, running the configured command at most once.
+
+        .. raises:: VikunjaError
+        """
+        if not self._token_command:
+            return self._token
+
+        if self._resolved_token is not None:
+            return self._resolved_token
+
+        token = resolve_api_token(self._token, self._token_command)
+        self._resolved_token = token
+        return token
+
     @property
     def client(self) -> VikunjaClient:
-        return VikunjaClient(self._base_url, self._api_token, self._verify_ssl)
+        return VikunjaClient(self._base_url, self._api_token(), self._verify_ssl)
 
     @staticmethod
     def makeIcon():
@@ -820,7 +919,7 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             text="Vikunja is not configured yet",
             subtext=(
                 "Open Albert's settings → Plugins → Vikunja to set the base URL "
-                "and API token"
+                "and API token (or a command that prints it)"
             ),
             icon_factory=self.makeIcon,
         )
@@ -1146,11 +1245,11 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         query = ctx.query.strip()
         lower = query.lower()
 
-        if not self._base_url or not self._api_token:
-            yield [self._config_hint_item()]
-            return
-
         try:
+            if not self._base_url or not self._api_token():
+                yield [self._config_hint_item()]
+                return
+
             if lower == "":
                 yield [*self._nav_items(), self._add_hint_item()]
                 return
