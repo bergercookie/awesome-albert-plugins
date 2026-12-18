@@ -14,6 +14,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
@@ -55,6 +56,19 @@ REMINDME_KEYWORD = "remindme"
 
 CACHE_TTL_SECONDS = 2.0
 KEY_COMMAND_TIMEOUT = 30
+
+# Destroying an albert.Notification dismisses it (QNotification's destructor calls
+# CloseNotification), so a bare `Notification(...).send()` closes the moment it opens.
+# Keep the most recent ones referenced; dropping the oldest only dismisses that one.
+MAX_LIVE_NOTIFICATIONS = 10
+_live_notifications: "deque[Notification]" = deque(maxlen=MAX_LIVE_NOTIFICATIONS)
+
+
+def notify(text: str, title: str = "Vikunja") -> None:
+    """Send a desktop notification that stays up until the user dismisses it."""
+    notification = Notification(title=title, text=text)
+    notification.send()
+    _live_notifications.append(notification)
 
 PRIORITY_NAMES = {
     1: "Low priority",
@@ -1100,24 +1114,19 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         try:
             self.client.update_task(task_id, done=done)
             self._cache.clear()
-            Notification(
-                title="Vikunja", text="Marked as done" if done else "Marked as not done"
-            ).send()
+            notify("Marked as done" if done else "Marked as not done")
         except VikunjaError as e:
-            print(str(e))
-            Notification(title="Vikunja — error", text=str(e)).send()
+            error(str(e))
+            notify(str(e), title="Vikunja — error")
 
     def _delete_task(self, task_id, title):
         try:
             self.client.delete_task(task_id)
             self._cache.clear()
-            Notification(
-                title="Vikunja",
-                text=f'Deleted "{title}" (recoverable from trash for 30 days)',
-            ).send()
+            notify(f'Deleted "{title}" (recoverable from trash for 30 days)')
         except VikunjaError as e:
             error(str(e))
-            Notification(title="Vikunja — error", text=str(e)).send()
+            notify(str(e), title="Vikunja — error")
 
     def _set_reminder(self, task_id, offset_seconds):
         try:
@@ -1131,10 +1140,10 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                 if due
                 else f"Reminder set in {offset} (task has no due date)"
             )
-            Notification(title="Vikunja", text=text).send()
+            notify(text)
         except VikunjaError as e:
             error(str(e))
-            Notification(title="Vikunja — error", text=str(e)).send()
+            notify(str(e), title="Vikunja — error")
 
     def _resolve_project(self, name: Optional[str]) -> tuple:
         client = self.client
@@ -1196,10 +1205,10 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                 text = f'Created "{parsed.title}" in {project_name}'
                 if label_errors:
                     text += f' (label issue: {"; ".join(label_errors)})'
-                Notification(title="Vikunja", text=text).send()
+                notify(text)
             except VikunjaError as e:
                 error(str(e))
-                Notification(title="Vikunja — error", text=str(e)).send()
+                notify(str(e), title="Vikunja — error")
         return _do_add
 
     # -- query dispatch ---------------------------------------------------

@@ -537,3 +537,23 @@ def test_the_config_widget_exposes_the_token_command():
         "default_reminder_offset",
         "verify_ssl",
     ]
+
+
+def test_notify_keeps_the_notification_alive(monkeypatch):
+    # Albert dismisses a notification when its object is destroyed, so notify()
+    # must hold a reference past the call, or the popup closes as soon as it opens.
+    import gc
+    import weakref
+
+    monkeypatch.setattr(vikunja, "_live_notifications", vikunja.deque(maxlen=2))
+    vikunja.notify("first")
+    ref = weakref.ref(vikunja._live_notifications[-1])
+    gc.collect()
+    assert ref() is not None
+    assert albert.Notification.SENT[-1] == ("Vikunja", "first")
+
+    # Bounded: older notifications are released once newer ones push them out.
+    vikunja.notify("second")
+    vikunja.notify("third")
+    gc.collect()
+    assert ref() is None
