@@ -2,6 +2,7 @@
 
 import textwrap
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List
 
@@ -31,11 +32,18 @@ split_at_textwidth = 80
 
 
 # supplementary functions ---------------------------------------------------------------------
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(
     msg: str,
     app_name: str = md_name,
 ):
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 def sanitize_string(s: str) -> str:

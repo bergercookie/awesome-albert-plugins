@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import traceback
+from collections import deque
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -93,8 +94,15 @@ class AudiobookshelfError(Exception):
     """A sentence worth showing to the user, not a stack trace."""
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(msg: str, app_name: str = md_name) -> None:
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 # -- urls ------------------------------------------------------------------------------------

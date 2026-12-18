@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List, Sequence
 
@@ -95,9 +96,16 @@ class PasswordsCacheManager:
 
 
 # plugin main functions -----------------------------------------------------------------------
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def do_notify(msg: str):
     app_name = "pass_rlded"
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 def generate_passwd_cmd(passwd_name: str) -> str:

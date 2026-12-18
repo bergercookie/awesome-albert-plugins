@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import traceback
+from collections import deque
 from pathlib import Path
 from shutil import which
 from subprocess import PIPE, Popen
@@ -132,9 +133,16 @@ url_re = re.compile(
 # plugin main functions -----------------------------------------------------------------------
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def do_notify(msg: str):
     app_name = "Taskwarrior"
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 def date_only_tzlocal(datetime: datetime.datetime):

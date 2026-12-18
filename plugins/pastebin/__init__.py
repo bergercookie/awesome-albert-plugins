@@ -19,6 +19,7 @@ import stat
 import sys
 import threading
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import urljoin
@@ -95,8 +96,15 @@ class Input(NamedTuple):
     error: Optional[str] = None
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(title: str, msg: str) -> None:
-    Notification(title, msg).send()
+    notification = Notification(title, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 # supplementary functions ---------------------------------------------------------------------

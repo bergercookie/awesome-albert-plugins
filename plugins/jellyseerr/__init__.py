@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 import traceback
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,8 +127,15 @@ class JellyseerrError(Exception):
     """A failure worth showing to the user as-is."""
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(msg: str, app_name: str = md_name) -> None:
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 # urls ----------------------------------------------------------------------------------------

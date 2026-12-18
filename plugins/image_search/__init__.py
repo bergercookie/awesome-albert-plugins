@@ -5,6 +5,7 @@ import importlib.util
 import subprocess
 import time
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List
 
@@ -78,11 +79,18 @@ def bing_search_set_download(query, limit, download_dir: Path) -> Iterator[BingI
         yield img
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(
     msg: str,
     app_name: str = md_name,
 ):
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 def copy_image(result: BingImage):

@@ -3,6 +3,7 @@
 import os
 import subprocess
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List
 
@@ -35,9 +36,16 @@ pass_dir = Path(
 pass_2fa_dir = pass_dir / "2fa"
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def do_notify(msg: str):
     app_name = "pass_topt_cli"
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 # supplementary functions ---------------------------------------------------------------------

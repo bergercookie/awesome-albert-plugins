@@ -4,6 +4,7 @@ import fnmatch
 import re
 import signal
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Dict, Iterator, List
 
@@ -33,11 +34,18 @@ ICON_PATH = Path(__file__).parent / "logo.png"
 # supplementary functions ---------------------------------------------------------------------
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(
     msg: str,
     app_name: str = md_name,
 ):
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 def cmdline(p: Process) -> str:

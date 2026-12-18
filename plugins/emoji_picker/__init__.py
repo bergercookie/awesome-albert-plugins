@@ -3,6 +3,7 @@
 import pickle
 import subprocess
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Iterator, List
 
@@ -36,6 +37,11 @@ if "parse_emojis" not in dir(em):
         "Was able  to import the em module but no parse_emojis method in it. "
         "Are you sure you have pip-installed the em-keyboard module and not the empy module?"
     )
+
+
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
 
 
 class Plugin(PluginInstance, GeneratorQueryHandler):
@@ -174,7 +180,9 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         yield results
 
     def notify(self, msg: str, app_name: str = md_name):
-        Notification(title=app_name, text=msg).send()
+        notification = Notification(title=app_name, text=msg)
+        notification.send()
+        _live_notifications.append(notification)
 
     def get_reindex_item(self) -> StandardItem:
         return self.get_as_item(

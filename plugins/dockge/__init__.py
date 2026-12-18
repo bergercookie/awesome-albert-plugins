@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 import traceback
-from collections import Counter
+from collections import Counter, deque
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
@@ -147,8 +147,15 @@ class Snapshot(NamedTuple):
     error: Optional[str]
 
 
+# Albert dismisses a notification when its object is destroyed, so a bare
+# `Notification(...).send()` closes the moment it opens. Keep the latest ones referenced.
+_live_notifications: "deque[Notification]" = deque(maxlen=10)
+
+
 def notify(msg: str, app_name: str = md_name) -> None:
-    Notification(app_name, msg).send()
+    notification = Notification(app_name, msg)
+    notification.send()
+    _live_notifications.append(notification)
 
 
 # supplementary functions ---------------------------------------------------------------------
