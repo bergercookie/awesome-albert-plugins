@@ -116,3 +116,4 @@ Session.vim
 /plugins/ext-*
 albert-plugin-python-vikunja/
 dinatos
+/plugins/albert-plugin-python-bitwarden/
