@@ -39,7 +39,6 @@ no_site_packages = true
 files = ["plugins", "test", "conftest.py"]
 exclude = [
   'albert-plugin-python-vikunja',
-  'cookiecutter',
   'dinatos',
 ]
 # every plugin does `from albert import ...` and the module only exists inside
@@ -153,7 +152,6 @@ addopts = [
 # gitignored checkouts of other projects, and non-python trees
 norecursedirs = [
   "albert-plugin-python-vikunja",
-  "cookiecutter",
   "dinatos",
   "themes",
   "*.egg",
@@ -174,12 +172,6 @@ markers = [
 [tool.ruff]
 line-length = 95
 target-version = "py38"
-extend-exclude = [
-  # Jinja templates, not python: cookiecutter substitutes {{cookiecutter.x}}
-  # before this file is ever run, so no linter can read it. pytest and mypy
-  # need the same exclusion, which is why it is repeated in both.
-  "cookiecutter",
-]
 # The launcher attaches these to the plugin's own module (py::setattr in
 # albert-plugin-python's pypluginloader.cpp), so inside a plugin they are bare
 # globals that no import can satisfy - the 27 of them would otherwise be F821.

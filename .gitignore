@@ -110,7 +110,6 @@ Session.vim
 
 /.viminfo
 /.local/
-/.cookiecutter_replay/
 /.vim/
 
 # external plugins I use but don't develop myself

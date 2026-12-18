@@ -49,7 +49,8 @@ same `just` recipes, so do not duplicate their logic in YAML.
   `from conftest import load_plugin`.
 - Anything needing the internet is marked `@pytest.mark.network` and skipped
   unless `--run-network` (`just test-network`).
-- New plugins: copy `cookiecutter/` and add an entry to the root `README.md`.
+- New plugins: copy a small 5.0 plugin with tests, such as `plugins/abbr/`, rename
+  it, and add an entry to the root `README.md`.
 
 ## Packaging
 
